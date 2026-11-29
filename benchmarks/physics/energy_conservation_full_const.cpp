@@ -38,7 +38,7 @@ int main()
 
     // Thermal velocities (v_th_e = 0.035 ensures lambda_D >= 0.3 * dx for finite grid stability)
     constexpr float mass_ratio  = 1836.0f;
-    constexpr float v_thermal_e = 0.035f;
+    constexpr float v_thermal_e = 0.05f;
     const float     v_thermal_p = v_thermal_e / std::sqrt(mass_ratio);
 
     // Code length dimensions
@@ -53,12 +53,12 @@ int main()
     constexpr double      dt               = 0.95 * dx;
     const std::size_t     grid_cells       = static_cast<std::size_t>(std::ceil(L_domain / dx));
 
-    constexpr std::size_t ppc    = 10;
-    constexpr std::size_t nsteps = 1000;
+    constexpr std::size_t ppc    = 40;
+    constexpr std::size_t nsteps = 50000;
     constexpr std::size_t BS     = 64;
 
     // 3. Debye Length & Stability Assertions
-    const double omega_pe    = std::sqrt(static_cast<double>(n_const));
+    const double omega_pe    = std::sqrt(static_cast<double>(n_const) / dx);
     const double lambda_D    = static_cast<double>(v_thermal_e) / omega_pe;
     const double debye_to_dx = lambda_D / dx;
 
@@ -80,6 +80,7 @@ int main()
 
     // 4. Engine Initialization & Bounded Constant Density Setup
     EngineT engine_instance{grid};
+    engine_instance.set_locality_threshold(1.0);
 
     constexpr double ramp_buffer = 5.0e-6 / unit_len;
     const double     x_ramp_in   = x_start + ramp_buffer;
@@ -130,12 +131,10 @@ int main()
                 const auto m = EnergyDiag::evaluate(concrete_wrapper->engine());
 
                 assert(m.e_kin_species.size() == 2 && "Expected 2 species kinetic energy components.");
-                [[maybe_unused]] const double e_kin_electrons = m.e_kin_species[0];
-                [[maybe_unused]] const double e_kin_protons   = m.e_kin_species[1];
 
                 energy_verifier.record_step(m.e_field_total(), m.e_kin_total());
 
-                if (step % 50 == 0)
+                if (step % 500 == 0)
                 {
                     Visualizer::draw_density_sparkline(concrete_wrapper->engine(), /*display_width=*/64);
                     std::cout << "[Step " << std::setw(5) << step << "] "

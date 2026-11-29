@@ -29,43 +29,54 @@ struct SplineShape
 {
     static constexpr int S = SplineTraits<Order>::support;
 
-    [[gnu::always_inline]] static inline void weights(double x, double dx, int& i0, double (&w)[S])
+    struct Result
     {
-        const double normalized = x / dx;
-        const int    i          = static_cast<int>(std::floor(normalized));
-        const double frac       = normalized - static_cast<double>(i);
+        int   i0;
+        float w[S];
+    };
 
-        i0 = i - (S - 1) / 2;
+    [[gnu::always_inline]]
+    static inline Result evaluate_normalized(double x) noexcept
+    {
+        Result result;
+
+        const int    i = static_cast<int>(std::floor(x));
+        const double f = x - static_cast<double>(i);
+
+        result.i0 = i - (S - 1) / 2;
 
         if constexpr (Order == 1)
         {
-            w[0] = 1.0 - frac;
-            w[1] = frac;
+            result.w[0] = static_cast<float>(1.0 - f);
+            result.w[1] = static_cast<float>(f);
         }
         else if constexpr (Order == 2)
         {
-            const double xm   = 1.0 - frac;
-            const double f_05 = frac - 0.5;
-            w[0]              = 0.5 * xm * xm;
-            w[1]              = 0.75 - (f_05 * f_05);
-            w[2]              = 0.5 * frac * frac;
+            const double fm = 1.0 - f;
+            const double fp = f - 0.5;
+
+            result.w[0] = static_cast<float>(0.5 * fm * fm);
+            result.w[1] = static_cast<float>(0.75 - fp * fp);
+            result.w[2] = static_cast<float>(0.5 * f * f);
         }
         else if constexpr (Order == 3)
         {
             constexpr double inv6 = 1.0 / 6.0;
-            const double     x0   = frac;
-            const double     x1   = 1.0 - frac;
 
-            const double x0_2 = x0 * x0;
-            const double x0_3 = x0_2 * x0;
-            const double x1_2 = x1 * x1;
-            const double x1_3 = x1_2 * x1;
+            const double f2 = f * f;
+            const double f3 = f2 * f;
 
-            w[0] = inv6 * x1_3;
-            w[1] = inv6 * (4.0 - 6.0 * x0_2 + 3.0 * x0_3);
-            w[2] = inv6 * (4.0 - 6.0 * x1_2 + 3.0 * x1_3);
-            w[3] = inv6 * x0_3;
+            const double fm  = 1.0 - f;
+            const double fm2 = fm * fm;
+            const double fm3 = fm2 * fm;
+
+            result.w[0] = static_cast<float>(inv6 * fm3);
+            result.w[1] = static_cast<float>(inv6 * (4.0 - 6.0 * f2 + 3.0 * f3));
+            result.w[2] = static_cast<float>(inv6 * (4.0 - 6.0 * fm2 + 3.0 * fm3));
+            result.w[3] = static_cast<float>(inv6 * f3);
         }
+
+        return result;
     }
 };
 
