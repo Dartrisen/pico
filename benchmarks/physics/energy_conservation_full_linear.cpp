@@ -53,7 +53,7 @@ int main()
     constexpr double      dt               = 0.95 * dx;
     const std::size_t     grid_cells       = static_cast<std::size_t>(std::ceil(L_domain / dx));
 
-    constexpr std::size_t ppc    = 10;
+    constexpr std::size_t ppc    = 40;
     constexpr std::size_t nsteps = 50000;
     constexpr std::size_t BS     = 64;
 
@@ -137,7 +137,7 @@ int main()
                 assert(m.e_kin_species.size() == 2 && "Expected 2 species kinetic energy components.");
                 energy_verifier.record_step(m.e_field_total(), m.e_kin_total());
 
-                if (step % 50 == 0)
+                if (step % 500 == 0)
                 {
                     Visualizer::draw_density_sparkline(concrete_wrapper->engine(), /*display_width=*/64);
                     std::cout << "[Step " << std::setw(5) << step << "] "
