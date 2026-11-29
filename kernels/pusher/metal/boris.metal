@@ -2,12 +2,12 @@
 using namespace metal;
 
 kernel void relativistic_boris_push(
-    device float*       pos_x          [[buffer(0)]],
+    device float*       dx_out         [[buffer(0)]],
     device float*       mom_x          [[buffer(1)]],
     device float*       mom_y          [[buffer(2)]],
     device float*       mom_z          [[buffer(3)]],
-    device const float* charge         [[buffer(4)]],
-    device const float* mass           [[buffer(5)]],
+    device float*       inv_gamma_out  [[buffer(4)]],
+    device const float* q_over_m       [[buffer(5)]],
     device const float* Ex             [[buffer(6)]],
     device const float* Ey             [[buffer(7)]],
     device const float* Ez             [[buffer(8)]],
@@ -20,52 +20,48 @@ kernel void relativistic_boris_push(
 {
     if (p >= active_count)
         return;
-    const float half_dt   = 0.5f * dt;
-    const float q         = charge[p];
-    const float m         = mass[p];
-    const float half_q_dt = half_dt * q;
 
-    // --- Half electric kick ---
-    float px = mom_x[p] + half_q_dt * Ex[p];
-    float py = mom_y[p] + half_q_dt * Ey[p];
-    float pz = mom_z[p] + half_q_dt * Ez[p];
+    const float half_qm_dt = 0.5f * q_over_m[p] * dt;
 
-    // --- Compute Lorentz factor gamma ---
-    const float p_sq  = px * px + py * py + pz * pz;
-    const float gamma = sqrt(1.0f + p_sq / (m * m));
+    // --- Half electric acceleration (specific momentum u = gamma * v) ---
+    float ux = mom_x[p] + half_qm_dt * Ex[p];
+    float uy = mom_y[p] + half_qm_dt * Ey[p];
+    float uz = mom_z[p] + half_qm_dt * Ez[p];
 
-    // --- Magnetic rotation factor ---
-    const float half_qm_dt_gamma = half_q_dt / (gamma * m);
-    float tx = half_qm_dt_gamma * Bx[p];
-    float ty = half_qm_dt_gamma * By[p];
-    float tz = half_qm_dt_gamma * Bz[p];
+    // --- Magnetic rotation vector t = (q / 2m) * dt * B / gamma^- ---
+    const float u_sq    = ux * ux + uy * uy + uz * uz;
+    const float t_scale = half_qm_dt * rsqrt(1.0f + u_sq);
 
-    float t2 = tx * tx + ty * ty + tz * tz;
-    float sx = 2.0f * tx / (1.0f + t2);
-    float sy = 2.0f * ty / (1.0f + t2);
-    float sz = 2.0f * tz / (1.0f + t2);
+    const float tx = t_scale * Bx[p];
+    const float ty = t_scale * By[p];
+    const float tz = t_scale * Bz[p];
 
-    // --- Rotation ---
-    float pxp = px + (py * tz - pz * ty);
-    float pyp = py + (pz * tx - px * tz);
-    float pzp = pz + (px * ty - py * tx);
+    const float t2      = tx * tx + ty * ty + tz * tz;
+    const float s_scale = 2.0f / (1.0f + t2);
+    const float sx      = s_scale * tx;
+    const float sy      = s_scale * ty;
+    const float sz      = s_scale * tz;
 
-    px += (pyp * sz - pzp * sy);
-    py += (pzp * sx - pxp * sz);
-    pz += (pxp * sy - pyp * sx);
+    // --- Boris rotation ---
+    const float uxp = ux + (uy * tz - uz * ty);
+    const float uyp = uy + (uz * tx - ux * tz);
+    const float uzp = uz + (ux * ty - uy * tx);
 
-    // --- Second half electric kick ---
-    px += half_q_dt * Ex[p];
-    py += half_q_dt * Ey[p];
-    pz += half_q_dt * Ez[p];
+    ux += (uyp * sz - uzp * sy);
+    uy += (uzp * sx - uxp * sz);
+    uz += (uxp * sy - uyp * sx);
 
-    mom_x[p] = px;
-    mom_y[p] = py;
-    mom_z[p] = pz;
+    // --- Second half electric acceleration ---
+    ux += half_qm_dt * Ex[p];
+    uy += half_qm_dt * Ey[p];
+    uz += half_qm_dt * Ez[p];
 
-    // --- Position Update ---
-    const float p_final_sq  = px * px + py * py + pz * pz;
-    const float gamma_final = sqrt(1.0f + p_final_sq / (m * m));
+    const float u_final_sq = ux * ux + uy * uy + uz * uz;
+    const float inv_gamma  = rsqrt(1.0f + u_final_sq);
 
-    pos_x[p] += dt * px / (gamma_final * m);
+    mom_x[p]         = ux;
+    mom_y[p]         = uy;
+    mom_z[p]         = uz;
+    inv_gamma_out[p] = inv_gamma;
+    dx_out[p]        = dt * ux * inv_gamma;
 }

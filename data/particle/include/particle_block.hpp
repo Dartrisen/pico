@@ -31,10 +31,11 @@ struct alignas(64) ParticleBlock
     std::array<float, BLOCK_SIZE> momentum_y;
     std::array<float, BLOCK_SIZE> momentum_z;
 
-    // --- Particle properties ---
+    // --- 1/gamma for deposit ---
+    std::array<float, BLOCK_SIZE> inv_gamma;
+
+    // --- Particle Weight (w_i) ---
     std::array<float, BLOCK_SIZE> weight;
-    std::array<float, BLOCK_SIZE> mass;
-    std::array<float, BLOCK_SIZE> charge;
 
     uint32_t activeCount{0};
     uint32_t blockId{0};
@@ -68,15 +69,14 @@ struct alignas(64) ParticleBlock
      */
     void removeParticle(size_t index) noexcept
     {
-        size_t last = --activeCount;
+        const size_t last = --activeCount;
 
         position_x[index] = position_x[last];
         momentum_x[index] = momentum_x[last];
         momentum_y[index] = momentum_y[last];
         momentum_z[index] = momentum_z[last];
+        inv_gamma[index]  = inv_gamma[last];
         weight[index]     = weight[last];
-        mass[index]       = mass[last];
-        charge[index]     = charge[last];
     }
 
     template <MomentumComp C>

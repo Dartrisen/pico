@@ -7,9 +7,13 @@
 #include "rules_cc/cc/runfiles/runfiles.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mach-o/dyld.h>
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,7 +23,19 @@ using rules_cc::cc::runfiles::Runfiles;
 namespace kernels::pusher
 {
 
-static std::string resolve_metallib_path()
+namespace
+{
+
+constexpr std::size_t kNumPlanes       = 12; // dx_out, mom_x/y/z, inv_gamma, q_over_m, Ex/Ey/Ez, Bx/By/Bz
+constexpr std::size_t kInitialCapacity = 262144;
+constexpr std::size_t kInitialBlocks   = 4096;
+
+constexpr std::size_t align_up(std::size_t value, std::size_t alignment) noexcept
+{
+    return ((value + alignment - 1) / alignment) * alignment;
+}
+
+std::string resolve_metallib_path()
 {
     if (const char* env = std::getenv("PICO_METAL_LIBRARY"))
         return env;
@@ -39,8 +55,30 @@ static std::string resolve_metallib_path()
     return runfiles->Rlocation("pico/kernels/pusher/boris.metallib");
 }
 
-template <size_t BLOCK_SIZE>
-MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher()
+} // namespace
+
+template <std::size_t BLOCK_SIZE>
+struct MetalRelativisticBorisPusher<BLOCK_SIZE>::StagingState
+{
+    struct StagedBlock
+    {
+        particle::ParticleBlock<BLOCK_SIZE>* pb{nullptr};
+        std::size_t                          offset{0};
+        std::size_t                          count{0};
+    };
+
+    mutable std::shared_mutex          resize_mutex;
+    mutable NS::SharedPtr<MTL::Buffer> buffer;
+    mutable std::size_t                capacity{0};
+
+    mutable std::vector<StagedBlock> blocks;
+    mutable std::atomic<std::size_t> staged_particles{0};
+    mutable std::atomic<std::size_t> staged_blocks{0};
+    mutable std::atomic<float>       step_dt{0.0f};
+};
+
+template <std::size_t BLOCK_SIZE>
+MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher() : state_(std::make_unique<StagingState>())
 {
     device_ = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
     if (!device_)
@@ -50,9 +88,9 @@ MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher()
     if (!command_queue_)
         throw std::runtime_error("Could not create Metal command queue.");
 
-    std::string metallib_path = resolve_metallib_path();
-    NS::Error*  error         = nullptr;
-    auto        path          = NS::RetainPtr(NS::String::string(metallib_path.c_str(), NS::UTF8StringEncoding));
+    const std::string metallib_path = resolve_metallib_path();
+    NS::Error*        error         = nullptr;
+    auto              path          = NS::RetainPtr(NS::String::string(metallib_path.c_str(), NS::UTF8StringEncoding));
 
     auto library = NS::TransferPtr(device_->newLibrary(path.get(), &error));
     if (!library)
@@ -73,139 +111,174 @@ MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher()
     if (!pipeline_state_)
         throw std::runtime_error("Could not create Metal compute pipeline state.");
 
-    const size_t bytes_per_block_buffer = 12 * BLOCK_SIZE * sizeof(float);
-    buffer_pool_.reserve(POOL_SIZE);
-    for (size_t i = 0; i < POOL_SIZE; ++i)
-    {
-        auto slot    = std::make_unique<BufferSlot>();
-        slot->buffer = NS::TransferPtr(device_->newBuffer(bytes_per_block_buffer, MTL::ResourceStorageModeShared));
-        if (!slot->buffer)
-            throw std::runtime_error("Failed to allocate pre-allocated Metal ring buffer.");
-        buffer_pool_.push_back(std::move(slot));
-    }
+    state_->capacity = align_up(kInitialCapacity, std::max<std::size_t>(BLOCK_SIZE, 64));
+    state_->buffer   = NS::TransferPtr(device_->newBuffer(kNumPlanes * state_->capacity * sizeof(float), MTL::ResourceStorageModeShared));
+    if (!state_->buffer)
+        throw std::runtime_error("Failed to allocate shared Metal particle staging buffer.");
+
+    state_->blocks.resize(kInitialBlocks);
 }
 
-template <size_t BLOCK_SIZE>
-MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher(MetalRelativisticBorisPusher&& other) noexcept
-        : device_(std::move(other.device_)), command_queue_(std::move(other.command_queue_)), pipeline_state_(std::move(other.pipeline_state_)),
-          buffer_pool_(std::move(other.buffer_pool_)), pool_index_(other.pool_index_.load(std::memory_order_relaxed))
-{
-}
+template <std::size_t BLOCK_SIZE>
+MetalRelativisticBorisPusher<BLOCK_SIZE>::~MetalRelativisticBorisPusher() = default;
 
-template <size_t BLOCK_SIZE>
-MetalRelativisticBorisPusher<BLOCK_SIZE>& MetalRelativisticBorisPusher<BLOCK_SIZE>::operator=(MetalRelativisticBorisPusher&& other) noexcept
-{
-    if (this != &other)
-    {
-        device_         = std::move(other.device_);
-        command_queue_  = std::move(other.command_queue_);
-        pipeline_state_ = std::move(other.pipeline_state_);
-        buffer_pool_    = std::move(other.buffer_pool_);
-        pool_index_.store(other.pool_index_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    }
-    return *this;
-}
+template <std::size_t BLOCK_SIZE>
+MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher(MetalRelativisticBorisPusher&&) noexcept = default;
 
-template <size_t BLOCK_SIZE>
-void MetalRelativisticBorisPusher<BLOCK_SIZE>::push_block(particle::ParticleBlock<BLOCK_SIZE>& pb, const FieldScratch<BLOCK_SIZE>& fs, float dt) const
+template <std::size_t BLOCK_SIZE>
+MetalRelativisticBorisPusher<BLOCK_SIZE>& MetalRelativisticBorisPusher<BLOCK_SIZE>::operator=(MetalRelativisticBorisPusher&&) noexcept = default;
+
+template <std::size_t BLOCK_SIZE>
+void MetalRelativisticBorisPusher<BLOCK_SIZE>::push_block(particle::ParticleBlock<BLOCK_SIZE>& pb, const FieldScratch<BLOCK_SIZE>& fs, float dt, float q_over_m) const
 {
     if (pb.activeCount == 0)
         return;
 
-    const uint32_t active_count = static_cast<uint32_t>(pb.activeCount);
-    const size_t   active_bytes = active_count * sizeof(float);
+    const std::size_t count = pb.activeCount;
+    const std::size_t bytes = count * sizeof(float);
 
-    const size_t idx  = pool_index_.fetch_add(1, std::memory_order_relaxed);
-    auto&        slot = *buffer_pool_[idx % POOL_SIZE];
+    state_->step_dt.store(dt, std::memory_order_relaxed);
 
-    std::lock_guard<std::mutex> lock(slot.mutex);
+    std::shared_lock<std::shared_mutex> read_lock(state_->resize_mutex);
 
-    // Guaranteed wait on slot reuse: ensures completion callback has finished copying back
-    if (slot.last_command)
+    const std::size_t offset  = state_->staged_particles.fetch_add(count, std::memory_order_relaxed);
+    const std::size_t blk_idx = state_->staged_blocks.fetch_add(1, std::memory_order_relaxed);
+
+    if (offset + count > state_->capacity || blk_idx >= state_->blocks.size())
     {
-        slot.last_command->waitUntilCompleted();
-        slot.last_command.reset();
+        read_lock.unlock();
+        {
+            std::unique_lock<std::shared_mutex> write_lock(state_->resize_mutex);
+
+            if (offset + count > state_->capacity)
+            {
+                const std::size_t old_cap = state_->capacity;
+                const std::size_t new_cap = align_up(std::max(old_cap * 2, offset + count), std::max<std::size_t>(BLOCK_SIZE, 64));
+
+                auto new_buf = NS::TransferPtr(device_->newBuffer(kNumPlanes * new_cap * sizeof(float), MTL::ResourceStorageModeShared));
+                if (!new_buf)
+                    throw std::runtime_error("Failed to grow shared Metal particle staging buffer.");
+
+                const std::size_t valid_count = std::min(state_->staged_particles.load(std::memory_order_relaxed), old_cap);
+                if (state_->buffer && valid_count > 0)
+                {
+                    const float* old_base = static_cast<const float*>(state_->buffer->contents());
+                    float*       new_base = static_cast<float*>(new_buf->contents());
+                    for (std::size_t plane = 0; plane < kNumPlanes; ++plane)
+                    {
+                        std::memcpy(new_base + plane * new_cap, old_base + plane * old_cap, valid_count * sizeof(float));
+                    }
+                }
+
+                state_->buffer   = std::move(new_buf);
+                state_->capacity = new_cap;
+            }
+
+            if (blk_idx >= state_->blocks.size())
+            {
+                state_->blocks.resize(std::max(state_->blocks.size() * 2, blk_idx + 1));
+            }
+        }
+        read_lock.lock();
     }
 
-    MTL::Buffer* buf   = slot.buffer.get();
-    float*       base  = static_cast<float*>(buf->contents());
-    float*       pos_x = base + 0 * BLOCK_SIZE;
-    float*       mom_x = base + 1 * BLOCK_SIZE;
-    float*       mom_y = base + 2 * BLOCK_SIZE;
-    float*       mom_z = base + 3 * BLOCK_SIZE;
-    float*       q     = base + 4 * BLOCK_SIZE;
-    float*       m     = base + 5 * BLOCK_SIZE;
-    float*       Ex    = base + 6 * BLOCK_SIZE;
-    float*       Ey    = base + 7 * BLOCK_SIZE;
-    float*       Ez    = base + 8 * BLOCK_SIZE;
-    float*       Bx    = base + 9 * BLOCK_SIZE;
-    float*       By    = base + 10 * BLOCK_SIZE;
-    float*       Bz    = base + 11 * BLOCK_SIZE;
+    const std::size_t cap  = state_->capacity;
+    float*            base = static_cast<float*>(state_->buffer->contents());
 
-    for (size_t i = 0; i < active_count; ++i)
-        pos_x[i] = static_cast<float>(pb.position_x[i]);
+    std::memcpy(base + 1 * cap + offset, pb.momentum_x.data(), bytes);
+    std::memcpy(base + 2 * cap + offset, pb.momentum_y.data(), bytes);
+    std::memcpy(base + 3 * cap + offset, pb.momentum_z.data(), bytes);
+    std::fill_n(base + 5 * cap + offset, count, q_over_m);
 
-    std::memcpy(mom_x, pb.momentum_x.data(), active_bytes);
-    std::memcpy(mom_y, pb.momentum_y.data(), active_bytes);
-    std::memcpy(mom_z, pb.momentum_z.data(), active_bytes);
-    std::memcpy(q, pb.charge.data(), active_bytes);
-    std::memcpy(m, pb.mass.data(), active_bytes);
+    std::memcpy(base + 6 * cap + offset, fs.Ex.data(), bytes);
+    std::memcpy(base + 7 * cap + offset, fs.Ey.data(), bytes);
+    std::memcpy(base + 8 * cap + offset, fs.Ez.data(), bytes);
+    std::memcpy(base + 9 * cap + offset, fs.Bx.data(), bytes);
+    std::memcpy(base + 10 * cap + offset, fs.By.data(), bytes);
+    std::memcpy(base + 11 * cap + offset, fs.Bz.data(), bytes);
 
-    std::memcpy(Ex, fs.Ex.data(), active_bytes);
-    std::memcpy(Ey, fs.Ey.data(), active_bytes);
-    std::memcpy(Ez, fs.Ez.data(), active_bytes);
-    std::memcpy(Bx, fs.Bx.data(), active_bytes);
-    std::memcpy(By, fs.By.data(), active_bytes);
-    std::memcpy(Bz, fs.Bz.data(), active_bytes);
+    state_->blocks[blk_idx] = typename StagingState::StagedBlock{&pb, offset, count};
+}
+
+template <std::size_t BLOCK_SIZE>
+void MetalRelativisticBorisPusher<BLOCK_SIZE>::sync() const
+{
+    const std::size_t total_particles = state_->staged_particles.load(std::memory_order_acquire);
+    const std::size_t total_blocks    = state_->staged_blocks.load(std::memory_order_acquire);
+
+    if (total_particles == 0 || total_blocks == 0)
+    {
+        state_->staged_particles.store(0, std::memory_order_relaxed);
+        state_->staged_blocks.store(0, std::memory_order_relaxed);
+        return;
+    }
+
+    const std::size_t cap         = state_->capacity;
+    const std::size_t plane_bytes = cap * sizeof(float);
+    const float       dt          = state_->step_dt.load(std::memory_order_relaxed);
+    const uint32_t    count_u32   = static_cast<uint32_t>(total_particles);
 
     MTL::CommandBuffer*         command = command_queue_->commandBuffer();
     MTL::ComputeCommandEncoder* encoder = command->computeCommandEncoder();
 
     encoder->setComputePipelineState(pipeline_state_.get());
 
-    const size_t block_bytes = BLOCK_SIZE * sizeof(float);
-    for (NS::UInteger i = 0; i < 12; ++i)
-        encoder->setBuffer(buf, i * block_bytes, i);
+    MTL::Buffer* buf = state_->buffer.get();
+    for (NS::UInteger i = 0; i < kNumPlanes; ++i)
+    {
+        encoder->setBuffer(buf, i * plane_bytes, i);
+    }
 
     encoder->setBytes(&dt, sizeof(dt), 12);
-    encoder->setBytes(&active_count, sizeof(active_count), 13);
+    encoder->setBytes(&count_u32, sizeof(count_u32), 13);
 
-    const NS::UInteger threads_per_group = 256;
-    const NS::UInteger threadgroups      = (active_count + threads_per_group - 1) / threads_per_group;
+    const NS::UInteger threads_per_group = std::min<NS::UInteger>(256, pipeline_state_->maxTotalThreadsPerThreadgroup());
+    const NS::UInteger threadgroups      = (count_u32 + threads_per_group - 1) / threads_per_group;
 
     encoder->dispatchThreadgroups(MTL::Size::Make(threadgroups, 1, 1), MTL::Size::Make(threads_per_group, 1, 1));
     encoder->endEncoding();
 
-    command->addCompletedHandler(
-            [&pb, pos_x, mom_x, mom_y, mom_z, active_bytes, active_count](MTL::CommandBuffer* cb)
-            {
-                if (cb->status() == MTL::CommandBufferStatusError)
-                    return;
-
-                for (size_t i = 0; i < active_count; ++i)
-                    pb.position_x[i] = static_cast<double>(pos_x[i]);
-
-                std::memcpy(pb.momentum_x.data(), mom_x, active_bytes);
-                std::memcpy(pb.momentum_y.data(), mom_y, active_bytes);
-                std::memcpy(pb.momentum_z.data(), mom_z, active_bytes);
-            });
-
-    slot.last_command = NS::RetainPtr(command);
     command->commit();
-}
+    command->waitUntilCompleted();
 
-template <size_t BLOCK_SIZE>
-void MetalRelativisticBorisPusher<BLOCK_SIZE>::sync() const
-{
-    for (auto& slot_ptr : buffer_pool_)
+    if (command->status() == MTL::CommandBufferStatusError)
     {
-        std::lock_guard<std::mutex> lock(slot_ptr->mutex);
-        if (slot_ptr->last_command)
-        {
-            slot_ptr->last_command->waitUntilCompleted();
-            slot_ptr->last_command.reset();
-        }
+        state_->staged_particles.store(0, std::memory_order_relaxed);
+        state_->staged_blocks.store(0, std::memory_order_relaxed);
+        throw std::runtime_error("Metal compute command buffer failed during relativistic_boris_push.");
     }
+
+    const float* base      = static_cast<const float*>(buf->contents());
+    const float* dx_out    = base + 0 * cap;
+    const float* mom_x     = base + 1 * cap;
+    const float* mom_y     = base + 2 * cap;
+    const float* mom_z     = base + 3 * cap;
+    const float* inv_gamma = base + 4 * cap;
+
+    // clang-format off
+    #pragma omp parallel for schedule(static) if (total_blocks >= 64)
+    // clang-format on
+    for (std::size_t b = 0; b < total_blocks; ++b)
+    {
+        const auto&       sb    = state_->blocks[b];
+        auto&             pb    = *sb.pb;
+        const std::size_t off   = sb.offset;
+        const std::size_t count = sb.count;
+        const std::size_t bytes = count * sizeof(float);
+
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            pb.position_x[i] += static_cast<double>(dx_out[off + i]);
+        }
+
+        std::memcpy(pb.momentum_x.data(), mom_x + off, bytes);
+        std::memcpy(pb.momentum_y.data(), mom_y + off, bytes);
+        std::memcpy(pb.momentum_z.data(), mom_z + off, bytes);
+        std::memcpy(pb.inv_gamma.data(), inv_gamma + off, bytes);
+    }
+
+    state_->staged_particles.store(0, std::memory_order_relaxed);
+    state_->staged_blocks.store(0, std::memory_order_relaxed);
 }
 
 template class MetalRelativisticBorisPusher<64>;

@@ -1,4 +1,5 @@
 #pragma once
+
 #include "data/field/include/field_em.hpp"
 #include "data/particle/include/particle_system.hpp"
 
@@ -7,16 +8,15 @@
 namespace pico::modules
 {
 
-// Field solver concept
-template <class T, class EMFields, class FieldSystem>
-concept FieldSolver = requires(T s, EMFields& f, FieldSystem& J, double dt) {
-    { s.solve(f, J, dt) } -> std::same_as<void>;
+template <class T, class EMFields, class FieldSystem, class FieldBoundary>
+concept FieldSolver = requires(T s, EMFields& f, FieldSystem& J, FieldBoundary& b, double dt) {
+    { s.solve(f, J, b, dt) } -> std::same_as<void>;
 };
 
 // Particle pusher concept
 template <class T, class ParticleBlock, class FieldsScratch>
-concept Pusher = requires(T p, ParticleBlock& block, const FieldsScratch& f, double dt) {
-    { p.push_block(block, f, dt) } -> std::same_as<void>;
+concept Pusher = requires(T p, ParticleBlock& block, const FieldsScratch& f, float dt, float q_over_m) {
+    { p.push_block(block, f, dt, q_over_m) } -> std::same_as<void>;
 };
 
 // Collision model concept
@@ -33,8 +33,8 @@ concept Gather = requires(T g, const ParticleBlock& block, const EMFields& field
 
 // Current / charge deposition concept
 template <class T, class Block, class FieldSystem>
-concept Deposit = requires(T d, const Block& block, FieldSystem& current, const Grid& grid, double dt, uint32_t n_ppc) {
-    { d.deposit_block(block, current, grid, dt, n_ppc) } -> std::same_as<void>;
+concept Deposit = requires(T d, const Block& block, FieldSystem& current, const Grid& grid, float dt, float ppc, float base_charge) {
+    { d.deposit_block(block, current, grid, dt, ppc, base_charge) } -> std::same_as<void>;
 };
 
 template <class B, class FieldsT, class SystemT>

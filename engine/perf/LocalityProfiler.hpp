@@ -9,26 +9,23 @@
 namespace pico::diagnostics
 {
 
-struct LocalityMetrics
+struct alignas(64) LocalityMetrics
 {
-    std::atomic<std::uint64_t> total_stride{0};
-    std::atomic<std::uint64_t> total_pairs{0};
+    std::uint64_t total_stride{0};
+    std::uint64_t total_pairs{0};
 
     LocalityMetrics() noexcept = default;
 
     // Custom Move Constructor to enable move semantics on std::atomic members
-    LocalityMetrics(LocalityMetrics&& other) noexcept
-            : total_stride(other.total_stride.load(std::memory_order_relaxed)), total_pairs(other.total_pairs.load(std::memory_order_relaxed))
-    {
-    }
+    LocalityMetrics(LocalityMetrics&& other) noexcept : total_stride(other.total_stride), total_pairs(other.total_pairs) {}
 
     // Custom Move Assignment
     LocalityMetrics& operator=(LocalityMetrics&& other) noexcept
     {
         if (this != &other)
         {
-            total_stride.store(other.total_stride.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            total_pairs.store(other.total_pairs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            total_stride = other.total_stride;
+            total_pairs  = other.total_pairs;
         }
         return *this;
     }
@@ -39,22 +36,19 @@ struct LocalityMetrics
 
     void reset() noexcept
     {
-        total_stride.store(0, std::memory_order_relaxed);
-        total_pairs.store(0, std::memory_order_relaxed);
+        total_stride = 0;
+        total_pairs  = 0;
     }
 
     [[nodiscard]] double mean_stride() const noexcept
     {
-        const std::uint64_t pairs = total_pairs.load(std::memory_order_relaxed);
-        if (pairs == 0)
-            return 0.0;
-        return static_cast<double>(total_stride.load(std::memory_order_relaxed)) / static_cast<double>(pairs);
+        return (total_pairs == 0) ? 0.0 : static_cast<double>(total_stride) / static_cast<double>(total_pairs);
     }
 
     void accumulate(const LocalityMetrics& other) noexcept
     {
-        total_stride.fetch_add(other.total_stride.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        total_pairs.fetch_add(other.total_pairs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        total_stride += other.total_stride;
+        total_pairs += other.total_pairs;
     }
 };
 
@@ -79,8 +73,8 @@ public:
             prev_cell = curr_cell;
         }
 
-        metrics.total_stride.fetch_add(local_stride, std::memory_order_relaxed);
-        metrics.total_pairs.fetch_add(count - 1, std::memory_order_relaxed);
+        metrics.total_stride += local_stride;
+        metrics.total_pairs += (count - 1);
     }
 
     template <typename ParticleContainer>

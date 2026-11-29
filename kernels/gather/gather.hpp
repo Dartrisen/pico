@@ -12,53 +12,59 @@ namespace kernels::gather
 template <class Shape, std::size_t BLOCK_SIZE>
 struct FieldGather
 {
-    static void gather(const particle::ParticleBlock<BLOCK_SIZE>& pb, const EMFields<BLOCK_SIZE>& fields, const Grid& grid, FieldScratch<BLOCK_SIZE>& scratch)
+    static void gather(const particle::ParticleBlock<BLOCK_SIZE>& pb, const EMFields<BLOCK_SIZE>& fields, const Grid& grid, FieldScratch<BLOCK_SIZE>& scratch) noexcept
     {
         constexpr int S = Shape::S;
 
         const double dx     = grid.cell_size();
-        const int    guards = static_cast<int>(grid.guard_cells());
-        const double max_x  = (static_cast<double>(grid.physical_size()) - 1e-7) * dx;
+        const double inv_dx = 1.0 / dx;
+
+        const int guards = static_cast<int>(grid.guard_cells());
+
+        const double max_x = (static_cast<double>(grid.physical_size()) - 1e-7) * dx;
 
         for (std::size_t p = 0; p < pb.activeCount; ++p)
         {
-            // Clamp x safely inside [0, physical_domain) to guard against float precision overflow
             const double x = std::clamp(static_cast<double>(pb.position_x[p]), 0.0, max_x);
 
-            int    i0_node = 0, i0_half = 0;
-            double w_node_d[S]{}, w_half_d[S]{};
+            const double x_norm = x * inv_dx;
 
-            Shape::weights(x, dx, i0_node, w_node_d);
-            Shape::weights(x - 0.5 * dx, dx, i0_half, w_half_d);
+            const auto node = Shape::evaluate_normalized(x_norm);
 
-            // Safe signed index arithmetic before casting to std::size_t
-            const int idx_half = i0_half + guards;
-            const int idx_node = i0_node + guards;
+            const auto half = Shape::evaluate_normalized(x_norm - 0.5);
 
-            const std::size_t half_start = static_cast<std::size_t>(std::max(0, idx_half));
-            const std::size_t node_start = static_cast<std::size_t>(std::max(0, idx_node));
+            const int node_start = node.i0 + guards;
+            const int half_start = half.i0 + guards;
 
-            float ex = 0.0f, by = 0.0f, bz = 0.0f;
+            float ex = 0.0f;
+            float ey = 0.0f;
+            float ez = 0.0f;
+
+            float bx = 0.0f;
+            float by = 0.0f;
+            float bz = 0.0f;
+
             for (int s = 0; s < S; ++s)
             {
-                const float w = static_cast<float>(w_half_d[s]);
-                ex += w * fields.E.field_x(half_start + s);
-                by += w * fields.B.field_y(half_start + s);
-                bz += w * fields.B.field_z(half_start + s);
-            }
+                const int h = half_start + s;
+                const int n = node_start + s;
 
-            float ey = 0.0f, ez = 0.0f, bx = 0.0f;
-            for (int s = 0; s < S; ++s)
-            {
-                const float w = static_cast<float>(w_node_d[s]);
-                ey += w * fields.E.field_y(node_start + s);
-                ez += w * fields.E.field_z(node_start + s);
-                bx += w * fields.B.field_x(node_start + s);
+                const float wh = half.w[s];
+                const float wn = node.w[s];
+
+                ex += wh * fields.E.field_x(h);
+                by += wh * fields.B.field_y(h);
+                bz += wh * fields.B.field_z(h);
+
+                ey += wn * fields.E.field_y(n);
+                ez += wn * fields.E.field_z(n);
+                bx += wn * fields.B.field_x(n);
             }
 
             scratch.Ex[p] = ex;
             scratch.Ey[p] = ey;
             scratch.Ez[p] = ez;
+
             scratch.Bx[p] = bx;
             scratch.By[p] = by;
             scratch.Bz[p] = bz;

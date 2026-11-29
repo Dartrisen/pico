@@ -17,12 +17,24 @@ public:
 
     std::size_t total_particles() const override
     {
-        return engine_.particles().active_particles();
+        return engine_.total_particles();
     }
 
     std::size_t grid_cells() const override
     {
         return engine_.fields().E.grid().physical_size();
+    }
+
+    double injected_energy() const override
+    {
+        if constexpr (requires { engine_.injector().injected_energy(); })
+        {
+            return engine_.injector().injected_energy();
+        }
+        else
+        {
+            return 0.0;
+        }
     }
 
     double mean_cell_stride() const noexcept override
