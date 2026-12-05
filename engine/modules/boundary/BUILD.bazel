@@ -7,6 +7,7 @@ cc_library(
         "PeriodicParticleBoundary.hpp",
         "Thermalizing.hpp",
         "SilverMuller.hpp",
+        "MetalPeriodicBoundary.hpp",
     ],
     visibility = ["//visibility:public"],
     deps = [

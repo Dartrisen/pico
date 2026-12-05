@@ -1,0 +1,30 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+genrule(
+    name = "boundary_metal",
+    srcs = ["metal/boundary.metal"],
+    outs = ["boundary.metallib"],
+    cmd = """
+        xcrun -sdk macosx metal -O3 -std=metal3.0 -c $(SRCS) -o $(@D)/boundary.air
+        xcrun -sdk macosx metallib $(@D)/boundary.air -o $@
+    """,
+)
+
+cc_library(
+    name = "boundary",
+    srcs = [
+        "metal_boundary.cpp",
+    ],
+    hdrs = [
+        "metal_boundary.hpp",
+    ],
+    data = [
+        ":boundary_metal",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//data/grid",
+        "//data/metal",
+        "//kernels/metal",
+    ],
+)

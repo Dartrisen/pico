@@ -6,6 +6,5 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//kernels/deposit:deposit",
-        "//kernels/deposit:esirkepov",
     ],
 )

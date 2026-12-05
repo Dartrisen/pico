@@ -9,6 +9,7 @@ cc_library(
         "@openmp//:openmp",
         "//data:data",
         "//engine/perf:profiler",
+        "//kernels/boundary:boundary"
     ],
     visibility = ["//visibility:public"],
 )

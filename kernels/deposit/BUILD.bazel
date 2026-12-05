@@ -1,23 +1,35 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
-cc_library(
-    name = "deposit",
-    hdrs = ["deposit.hpp"],
-    deps = [
-        "//data/field:field",
-        "//data/grid:grid",
-        "//data/particle:particle",
-    ],
-    visibility = ["//visibility:public"],
+genrule(
+    name = "deposit_metal",
+    srcs = ["metal/deposit.metal"],
+    outs = ["deposit.metallib"],
+    cmd = """
+        xcrun -sdk macosx metal -O3 -std=metal3.0 -c $(SRCS) -o $(@D)/deposit.air
+        xcrun -sdk macosx metallib $(@D)/deposit.air -o $@
+    """,
 )
 
 cc_library(
-    name = "esirkepov",
-    hdrs = ["esirkepov.hpp"],
+    name = "deposit",
+    srcs = [
+        "metal_deposit.cpp",
+    ],
+    hdrs = [
+        "deposit.hpp",
+        "esirkepov.hpp",
+        "metal_deposit.hpp",
+    ],
+    data = [
+        ":deposit_metal",
+    ],
+    visibility = ["//visibility:public"],
     deps = [
         "//data/field:field",
         "//data/grid:grid",
+        "//data/metal",
         "//data/particle:particle",
+        "//kernels/metal",
+        "//kernels/shapes",
     ],
-    visibility = ["//visibility:public"],
 )

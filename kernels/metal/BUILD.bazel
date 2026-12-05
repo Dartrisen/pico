@@ -1,0 +1,24 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "metal",
+    srcs = ["metal_context.cpp"],
+    hdrs = ["metal_context.hpp"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework",
+            "Metal",
+            "-framework",
+            "Foundation",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = select({
+        "@platforms//os:macos": [
+            "@metal_cpp//:metal_cpp",
+            "@rules_cc//cc/runfiles",
+        ],
+        "//conditions:default": [],
+    }),
+)

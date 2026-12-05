@@ -1,24 +1,15 @@
-#define NS_PRIVATE_IMPLEMENTATION
-#define MTL_PRIVATE_IMPLEMENTATION
-#define CA_PRIVATE_IMPLEMENTATION
-
 #include "metal_boris.hpp"
 
-#include "rules_cc/cc/runfiles/runfiles.h"
+#include "kernels/metal/metal_context.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <mach-o/dyld.h>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
-#include <string>
 #include <vector>
-
-using rules_cc::cc::runfiles::Runfiles;
 
 namespace kernels::pusher
 {
@@ -35,26 +26,6 @@ constexpr std::size_t align_up(std::size_t value, std::size_t alignment) noexcep
     return ((value + alignment - 1) / alignment) * alignment;
 }
 
-std::string resolve_metallib_path()
-{
-    if (const char* env = std::getenv("PICO_METAL_LIBRARY"))
-        return env;
-
-    char     exe_path[1024];
-    uint32_t size = sizeof(exe_path);
-    _NSGetExecutablePath(exe_path, &size);
-
-    std::string               error{};
-    std::unique_ptr<Runfiles> runfiles(Runfiles::Create(exe_path, &error));
-    if (!runfiles)
-        runfiles.reset(Runfiles::CreateForTest(&error));
-
-    if (!runfiles)
-        throw std::runtime_error("Bazel runfiles init failed: " + error);
-
-    return runfiles->Rlocation("pico/kernels/pusher/boris.metallib");
-}
-
 } // namespace
 
 template <std::size_t BLOCK_SIZE>
@@ -67,9 +38,13 @@ struct MetalRelativisticBorisPusher<BLOCK_SIZE>::StagingState
         std::size_t                          count{0};
     };
 
+    // clang-format off
+    #if defined(__APPLE__)
     mutable std::shared_mutex          resize_mutex;
     mutable NS::SharedPtr<MTL::Buffer> buffer;
     mutable std::size_t                capacity{0};
+    #endif
+    // clang-format on
 
     mutable std::vector<StagedBlock> blocks;
     mutable std::atomic<std::size_t> staged_particles{0};
@@ -80,41 +55,21 @@ struct MetalRelativisticBorisPusher<BLOCK_SIZE>::StagingState
 template <std::size_t BLOCK_SIZE>
 MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher() : state_(std::make_unique<StagingState>())
 {
-    device_ = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
-    if (!device_)
-        throw std::runtime_error("Metal GPU device is unavailable.");
-
-    command_queue_ = NS::TransferPtr(device_->newCommandQueue());
-    if (!command_queue_)
-        throw std::runtime_error("Could not create Metal command queue.");
-
-    const std::string metallib_path = resolve_metallib_path();
-    NS::Error*        error         = nullptr;
-    auto              path          = NS::RetainPtr(NS::String::string(metallib_path.c_str(), NS::UTF8StringEncoding));
-
-    auto library = NS::TransferPtr(device_->newLibrary(path.get(), &error));
-    if (!library)
-    {
-        std::string message = "Could not load metallib from resolved path: " + metallib_path;
-        if (error && error->localizedDescription())
-            message += " (" + std::string(error->localizedDescription()->utf8String()) + ")";
-        throw std::runtime_error(message);
-    }
-
-    auto fn_name = NS::RetainPtr(NS::String::string("relativistic_boris_push", NS::UTF8StringEncoding));
-    auto kernel  = NS::TransferPtr(library->newFunction(fn_name.get()));
-
-    if (!kernel)
-        throw std::runtime_error("Could not find shader function 'relativistic_boris_push' in metallib.");
-
-    pipeline_state_ = NS::TransferPtr(device_->newComputePipelineState(kernel.get(), &error));
-    if (!pipeline_state_)
-        throw std::runtime_error("Could not create Metal compute pipeline state.");
+    // clang-format off
+    #if defined(__APPLE__)
+    auto& ctx       = kernels::metal_backend::MetalContext::instance();
+    device_         = ctx.device();
+    command_queue_  = ctx.queue();
+    pipeline_state_ = ctx.load_pipeline("pico/kernels/pusher/boris.metallib", "relativistic_boris_push");
 
     state_->capacity = align_up(kInitialCapacity, std::max<std::size_t>(BLOCK_SIZE, 64));
     state_->buffer   = NS::TransferPtr(device_->newBuffer(kNumPlanes * state_->capacity * sizeof(float), MTL::ResourceStorageModeShared));
     if (!state_->buffer)
+    {
         throw std::runtime_error("Failed to allocate shared Metal particle staging buffer.");
+    }
+    #endif
+    // clang-format on
 
     state_->blocks.resize(kInitialBlocks);
 }
@@ -128,9 +83,49 @@ MetalRelativisticBorisPusher<BLOCK_SIZE>::MetalRelativisticBorisPusher(MetalRela
 template <std::size_t BLOCK_SIZE>
 MetalRelativisticBorisPusher<BLOCK_SIZE>& MetalRelativisticBorisPusher<BLOCK_SIZE>::operator=(MetalRelativisticBorisPusher&&) noexcept = default;
 
+// clang-format off
+#if defined(__APPLE__)
+template <std::size_t BLOCK_SIZE>
+void MetalRelativisticBorisPusher<BLOCK_SIZE>::encode(MTL::ComputeCommandEncoder* encoder, pico::metal_data::MetalParticleBuffer<BLOCK_SIZE>& particles, float dt) const
+{
+    if (particles.active_count == 0)
+    {
+        return;
+    }
+
+    const uint32_t active_count = static_cast<uint32_t>(particles.active_count);
+
+    encoder->setComputePipelineState(pipeline_state_.get());
+    encoder->setBuffer(particles.dx_step.buffer(), 0, 0);
+    encoder->setBuffer(particles.mom_x.buffer(), 0, 1);
+    encoder->setBuffer(particles.mom_y.buffer(), 0, 2);
+    encoder->setBuffer(particles.mom_z.buffer(), 0, 3);
+    encoder->setBuffer(particles.inv_gamma.buffer(), 0, 4);
+    encoder->setBuffer(particles.q_over_m.buffer(), 0, 5);
+
+    encoder->setBuffer(particles.scratch_Ex.buffer(), 0, 6);
+    encoder->setBuffer(particles.scratch_Ey.buffer(), 0, 7);
+    encoder->setBuffer(particles.scratch_Ez.buffer(), 0, 8);
+    encoder->setBuffer(particles.scratch_Bx.buffer(), 0, 9);
+    encoder->setBuffer(particles.scratch_By.buffer(), 0, 10);
+    encoder->setBuffer(particles.scratch_Bz.buffer(), 0, 11);
+
+    encoder->setBytes(&dt, sizeof(dt), 12);
+    encoder->setBytes(&active_count, sizeof(active_count), 13);
+
+    const NS::UInteger threads_per_group = std::min<NS::UInteger>(256, pipeline_state_->maxTotalThreadsPerThreadgroup());
+    const NS::UInteger threadgroups      = (active_count + threads_per_group - 1) / threads_per_group;
+
+    encoder->dispatchThreadgroups(MTL::Size::Make(threadgroups, 1, 1), MTL::Size::Make(threads_per_group, 1, 1));
+}
+#endif
+// clang-format on
+
 template <std::size_t BLOCK_SIZE>
 void MetalRelativisticBorisPusher<BLOCK_SIZE>::push_block(particle::ParticleBlock<BLOCK_SIZE>& pb, const FieldScratch<BLOCK_SIZE>& fs, float dt, float q_over_m) const
 {
+    // clang-format off
+    #if defined(__APPLE__)
     if (pb.activeCount == 0)
         return;
 
@@ -198,11 +193,20 @@ void MetalRelativisticBorisPusher<BLOCK_SIZE>::push_block(particle::ParticleBloc
     std::memcpy(base + 11 * cap + offset, fs.Bz.data(), bytes);
 
     state_->blocks[blk_idx] = typename StagingState::StagedBlock{&pb, offset, count};
+    #else
+    (void)pb;
+    (void)fs;
+    (void)dt;
+    (void)q_over_m;
+    #endif
+    // clang-format on
 }
 
 template <std::size_t BLOCK_SIZE>
 void MetalRelativisticBorisPusher<BLOCK_SIZE>::sync() const
 {
+    // clang-format off
+    #if defined(__APPLE__)
     const std::size_t total_particles = state_->staged_particles.load(std::memory_order_acquire);
     const std::size_t total_blocks    = state_->staged_blocks.load(std::memory_order_acquire);
 
@@ -279,6 +283,8 @@ void MetalRelativisticBorisPusher<BLOCK_SIZE>::sync() const
 
     state_->staged_particles.store(0, std::memory_order_relaxed);
     state_->staged_blocks.store(0, std::memory_order_relaxed);
+#endif
+    // clang-format on
 }
 
 template class MetalRelativisticBorisPusher<64>;

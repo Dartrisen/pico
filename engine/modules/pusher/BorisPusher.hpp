@@ -50,6 +50,11 @@ struct MetalBorisPusher
     // clang-format off
     #if defined(__APPLE__)
     kernels::pusher::MetalRelativisticBorisPusher<BLOCK_SIZE> metal_pusher{};
+
+    void encode_gpu(MTL::ComputeCommandEncoder* encoder, pico::metal_data::MetalParticleBuffer<BLOCK_SIZE>& particles, float dt) const
+    {
+        metal_pusher.encode(encoder, particles, dt);
+    }
     #endif
     // clang-format on
 

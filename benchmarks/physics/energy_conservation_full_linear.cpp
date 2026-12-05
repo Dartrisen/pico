@@ -3,6 +3,7 @@
 #include "app/VerificationReport.hpp"
 #include "data/grid/include/grid.hpp"
 #include "engine/PICEngine.hpp"
+#include "engine/modules/boundary/MetalPeriodicBoundary.hpp"
 #include "engine/modules/boundary/PeriodicFieldBoundary.hpp"
 #include "engine/modules/boundary/PeriodicParticleBoundary.hpp"
 #include "engine/modules/deposit/Deposit.hpp"
@@ -55,10 +56,10 @@ int main()
 
     constexpr std::size_t ppc    = 40;
     constexpr std::size_t nsteps = 50000;
-    constexpr std::size_t BS     = 64;
+    constexpr std::size_t BS     = 4096;
 
     // 3. Debye Length & Stability Assertions
-    const double omega_pe    = std::sqrt(static_cast<double>(n_peak_nc));
+    const double omega_pe    = std::sqrt(static_cast<double>(n_peak_nc) / dx);
     const double lambda_D    = static_cast<double>(v_thermal_e) / omega_pe;
     const double debye_to_dx = lambda_D / dx;
 
@@ -69,11 +70,11 @@ int main()
 
     using Shape     = kernels::shapes::Shape<3>;
     using Field     = pico::modules::field::YeeMaxwell<BS>;
-    using Push      = pico::modules::pusher::RelativisticBorisPusher<BS>;
-    using Gather    = pico::modules::gather::Gather<Shape, BS>;
-    using Dep       = pico::modules::deposit::EsirkepovDeposit<Shape, BS>;
+    using Push      = pico::modules::pusher::MetalBorisPusher<BS>;
+    using Gather    = pico::modules::gather::MetalGather<Shape, BS>;
+    using Dep       = pico::modules::deposit::MetalEsirkepovDeposit<Shape, BS>;
     using BoundaryF = pico::modules::boundary::PeriodicBoundaryFieldHandler<BS>;
-    using BoundaryP = pico::modules::boundary::PeriodicBoundaryParticleHandler<BS>;
+    using BoundaryP = pico::modules::boundary::MetalPeriodicBoundaryParticleHandler<BS>;
     using Injector  = pico::modules::injector::NoInjector<BS>;
 
     using EngineT = PICEngine<Field, Gather, Push, Dep, BoundaryF, BoundaryP, Injector, BS>;

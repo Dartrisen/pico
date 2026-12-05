@@ -1,14 +1,34 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
+genrule(
+    name = "gather_metal",
+    srcs = ["metal/gather.metal"],
+    outs = ["gather.metallib"],
+    cmd = """
+        xcrun -sdk macosx metal -O3 -std=metal3.0 -c $(SRCS) -o $(@D)/gather.air
+        xcrun -sdk macosx metallib $(@D)/gather.air -o $@
+    """,
+)
+
 cc_library(
     name = "gather",
+    srcs = [
+        "metal_gather.cpp",
+    ],
     hdrs = [
         "gather.hpp",
+        "metal_gather.hpp",
     ],
-    deps = [
-        "//data/field:field",
-        "//data/grid:grid",
-        "//data/particle:particle",
+    data = [
+        ":gather_metal",
     ],
     visibility = ["//visibility:public"],
+    deps = [
+        "//data/field",
+        "//data/grid",
+        "//data/metal",
+        "//data/particle",
+        "//kernels/metal",
+        "//kernels/shapes",
+    ],
 )

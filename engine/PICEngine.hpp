@@ -3,6 +3,7 @@
 #include "EngineBase.hpp"
 #include "data/field/include/field_em.hpp"
 #include "data/field/include/field_system.hpp"
+#include "data/metal/metal_storage.hpp"
 #include "data/particle/include/particle_system.hpp"
 #include "engine/modules/boundary/PeriodicFieldBoundary.hpp"
 #include "engine/modules/boundary/SilverMuller.hpp"
@@ -96,6 +97,11 @@ public:
 
         species_.push_back(std::move(species));
         species_ppc_.push_back(particles_per_cell);
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return species_.back();
     }
 
@@ -133,6 +139,11 @@ public:
         sp.init_velocities_cold(vx, vy, vz);
 
         species_ppc_.push_back(particles_per_cell);
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return sp;
     }
 
@@ -170,6 +181,11 @@ public:
         sp.init_velocities_thermal(v_th, vx_drift, vy_drift, vz_drift, seed);
 
         species_ppc_.push_back(particles_per_cell);
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return sp;
     }
 
@@ -197,6 +213,11 @@ public:
         sp.init_velocities_profile(std::forward<VelFunc>(vel_fn));
 
         species_ppc_.push_back(particles_per_cell);
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return sp;
     }
 
@@ -225,6 +246,11 @@ public:
         sp.init_velocities_thermal(v_th, std::forward<DriftFunc>(drift_fn), seed);
 
         species_ppc_.push_back(particles_per_cell);
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return sp;
     }
 
@@ -244,7 +270,17 @@ public:
         {
             if (species.active_particles() > 0 && (periodic_sort || stride_degraded))
             {
+                // clang-format off
+                #if defined(__APPLE__)
+                metal_particles_.sync_to_species(species_, grid);
+                #endif
+                // clang-format on
                 execute_stage(pico::perf::Stage::Sorting, [&] { sorter_.sort(species, grid); });
+                // clang-format off
+                #if defined(__APPLE__)
+                metal_particles_.host_to_gpu_dirty = true;
+                #endif
+                // clang-format on
             }
         }
 
@@ -253,17 +289,25 @@ public:
         current_.zero_out();
         ensure_thread_buffers(grid);
 
-        pico::pipeline::PipelineContext<BLOCK_SIZE> ctx{.species          = species_,
-                                                        .species_ppc      = species_ppc_,
-                                                        .fields           = fields_,
-                                                        .thread_currents  = thread_currents_,
-                                                        .thread_scratch   = thread_scratch_,
-                                                        .thread_metrics   = thread_metrics_,
-                                                        .grid             = grid,
-                                                        .dt               = dt,
-                                                        .profiler         = profiler_,
-                                                        .enable_profiling = enable_stage_profiling_,
-                                                        .enable_locality  = enable_locality_diagnostics_};
+        pico::pipeline::PipelineContext<BLOCK_SIZE> ctx{
+                .species          = species_,
+                .species_ppc      = species_ppc_,
+                .fields           = fields_,
+                .thread_currents  = thread_currents_,
+                .thread_scratch   = thread_scratch_,
+                .thread_metrics   = thread_metrics_,
+                .grid             = grid,
+                .dt               = dt,
+                .profiler         = profiler_,
+                .enable_profiling = enable_stage_profiling_,
+                .enable_locality  = enable_locality_diagnostics_,
+        // clang-format off
+            #if defined(__APPLE__)
+            .metal_particles  = &metal_particles_,
+            .metal_fields     = &metal_fields_,
+            #endif
+                // clang-format on
+        };
 
         using Pipeline = std::conditional_t<pico::modules::AsyncPusher<PusherT>, pico::pipeline::GpuStagedPipeline, pico::pipeline::CpuFusedPipeline>;
 
@@ -333,8 +377,13 @@ public:
         step_counter_ = 0;
     }
 
-    [[nodiscard]] const std::vector<ParticleSystemType>& species() const noexcept
+    [[nodiscard]] const std::vector<ParticleSystemType>& species() const
     {
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.sync_to_species(species_, fields_.E.grid());
+        #endif
+        // clang-format on
         return species_;
     }
 
@@ -355,11 +404,22 @@ public:
 
     [[nodiscard]] ParticleSystemType& particles()
     {
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.sync_to_species(species_, fields_.E.grid());
+        metal_particles_.host_to_gpu_dirty = true;
+        #endif
+        // clang-format on
         return species_.at(0);
     }
 
     [[nodiscard]] const ParticleSystemType& particles() const
     {
+        // clang-format off
+        #if defined(__APPLE__)
+        metal_particles_.sync_to_species(species_, fields_.E.grid());
+        #endif
+        // clang-format on
         return species_.at(0);
     }
 
@@ -425,8 +485,15 @@ private:
     EMFields<BLOCK_SIZE>    fields_;
     FieldSystem<BLOCK_SIZE> current_;
 
-    std::vector<ParticleSystemType> species_;
-    std::vector<std::size_t>        species_ppc_;
+    mutable std::vector<ParticleSystemType> species_;
+    std::vector<std::size_t>                species_ppc_;
+
+    // clang-format off
+    #if defined(__APPLE__)
+    mutable pico::metal_data::MetalParticleBuffer<BLOCK_SIZE> metal_particles_{};
+    mutable pico::metal_data::MetalFieldBuffer<BLOCK_SIZE>    metal_fields_{};
+    #endif
+    // clang-format on
 
     FieldSolverT      field_solver_;
     PusherT           pusher_;

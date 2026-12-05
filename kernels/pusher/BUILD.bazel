@@ -31,6 +31,7 @@ cc_library(
     deps = [
         "//data/field",
         "//data/particle",
+        "//data/metal",
         "@metal_cpp//:metal_cpp",
         "@openmp",
         "@rules_cc//cc/runfiles",

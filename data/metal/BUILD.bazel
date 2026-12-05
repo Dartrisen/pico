@@ -1,0 +1,13 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "metal",
+    hdrs = ["metal_storage.hpp"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//data/field",
+        "//data/grid",
+        "//data/particle",
+        "//kernels/metal",
+    ],
+)

@@ -19,16 +19,18 @@ kernel void relativistic_boris_push(
     uint                p              [[thread_position_in_grid]])
 {
     if (p >= active_count)
+    {
         return;
+    }
 
     const float half_qm_dt = 0.5f * q_over_m[p] * dt;
 
-    // --- Half electric acceleration (specific momentum u = gamma * v) ---
+    // Half electric acceleration (specific momentum u = gamma * v)
     float ux = mom_x[p] + half_qm_dt * Ex[p];
     float uy = mom_y[p] + half_qm_dt * Ey[p];
     float uz = mom_z[p] + half_qm_dt * Ez[p];
 
-    // --- Magnetic rotation vector t = (q / 2m) * dt * B / gamma^- ---
+    // Magnetic rotation vector t = (q / 2m) * dt * B / gamma^-
     const float u_sq    = ux * ux + uy * uy + uz * uz;
     const float t_scale = half_qm_dt * rsqrt(1.0f + u_sq);
 
@@ -42,7 +44,7 @@ kernel void relativistic_boris_push(
     const float sy      = s_scale * ty;
     const float sz      = s_scale * tz;
 
-    // --- Boris rotation ---
+    // Boris rotation
     const float uxp = ux + (uy * tz - uz * ty);
     const float uyp = uy + (uz * tx - ux * tz);
     const float uzp = uz + (ux * ty - uy * tx);
@@ -51,7 +53,7 @@ kernel void relativistic_boris_push(
     uy += (uzp * sx - uxp * sz);
     uz += (uxp * sy - uyp * sx);
 
-    // --- Second half electric acceleration ---
+    // Second half electric acceleration
     ux += half_qm_dt * Ex[p];
     uy += half_qm_dt * Ey[p];
     uz += half_qm_dt * Ez[p];
